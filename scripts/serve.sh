@@ -36,7 +36,7 @@ fi
 # ── Stop existing services ────────────────────────────────────────────────────
 
 echo "Stopping existing services if any..."
-pkill -f "langgraph dev" 2>/dev/null || true
+pkill -f "uvicorn app.gateway.app:app" 2>/dev/null || true
 pkill -f "uvicorn app.gateway.app:app" 2>/dev/null || true
 pkill -f "next dev" 2>/dev/null || true
 pkill -f "next-server" 2>/dev/null || true
@@ -63,7 +63,7 @@ else
 fi
 echo ""
 echo "Services starting up..."
-echo "  → Backend: LangGraph + Gateway"
+echo "  → Backend: runtime=$RUNTIME"
 echo "  → Frontend: Next.js"
 echo "  → Nginx: Reverse Proxy"
 echo ""
@@ -95,7 +95,7 @@ cleanup() {
     trap - INT TERM
     echo ""
     echo "Shutting down services..."
-    pkill -f "langgraph dev" 2>/dev/null || true
+    pkill -f "uvicorn app.gateway.app:app" 2>/dev/null || true
     pkill -f "uvicorn app.gateway.app:app" 2>/dev/null || true
     pkill -f "next dev" 2>/dev/null || true
     pkill -f "next start" 2>/dev/null || true
@@ -121,39 +121,32 @@ trap cleanup INT TERM
 mkdir -p logs
 
 if $DEV_MODE; then
-    LANGGRAPH_EXTRA_FLAGS="--no-reload"
     GATEWAY_EXTRA_FLAGS="--reload --reload-include='*.yaml' --reload-include='.env'"
 else
-    LANGGRAPH_EXTRA_FLAGS="--no-reload"
     GATEWAY_EXTRA_FLAGS=""
 fi
 
-echo "Starting LangGraph server..."
-# Read log_level from config.yaml, fallback to env var, then to "info"
+# DEERFLOW_NATIVE_RUNTIME: when true, gateway serves LangGraph API directly (no langgraph-cli)
+NATIVE_RUNTIME="${DEERFLOW_NATIVE_RUNTIME:-true}"
 CONFIG_LOG_LEVEL=$(grep -m1 '^log_level:' config.yaml 2>/dev/null | awk '{print $2}' | tr -d ' ')
-LANGGRAPH_LOG_LEVEL="${LANGGRAPH_LOG_LEVEL:-${CONFIG_LOG_LEVEL:-info}}"
-(cd backend && NO_COLOR=1 uv run langgraph dev --no-browser --allow-blocking --server-log-level $LANGGRAPH_LOG_LEVEL $LANGGRAPH_EXTRA_FLAGS > ../logs/langgraph.log 2>&1) &
-./scripts/wait-for-port.sh 2024 60 "LangGraph" || {
-    echo "  See logs/langgraph.log for details"
-    tail -20 logs/langgraph.log
-    if grep -qE "config_version|outdated|Environment variable .* not found|KeyError|ValidationError|config\.yaml" logs/langgraph.log 2>/dev/null; then
-        echo ""
-        echo "  Hint: This may be a configuration issue. Try running 'make config-upgrade' to update your config.yaml."
-    fi
-    cleanup
-}
-echo "✓ LangGraph server started on localhost:2024"
+LOG_LEVEL="${LANGGRAPH_LOG_LEVEL:-${CONFIG_LOG_LEVEL:-info}}"
 
-echo "Starting Gateway API..."
-(cd backend && PYTHONPATH=. uv run uvicorn app.gateway.app:app --host 0.0.0.0 --port 8001 $GATEWAY_EXTRA_FLAGS > ../logs/gateway.log 2>&1) &
+if [ "$NATIVE_RUNTIME" != "true" ] && [ "$NATIVE_RUNTIME" != "1" ] && [ "$NATIVE_RUNTIME" != "yes" ]; then
+    echo "Starting LangGraph server (legacy CLI)..."
+    (cd backend && NO_COLOR=1 uv run langgraph dev --no-browser --allow-blocking --no-reload --server-log-level "$LOG_LEVEL" > ../logs/langgraph.log 2>&1) &
+    ./scripts/wait-for-port.sh 2024 60 "LangGraph" || {
+        echo "  See logs/langgraph.log for details"
+        tail -20 logs/langgraph.log
+        cleanup
+    }
+    echo "✓ LangGraph server started on localhost:2024"
+fi
+
+echo "Starting Gateway API (native_runtime=$NATIVE_RUNTIME)..."
+(cd backend && DEERFLOW_NATIVE_RUNTIME=$NATIVE_RUNTIME PYTHONPATH=. uv run uvicorn app.gateway.app:app --host 0.0.0.0 --port 8001 $GATEWAY_EXTRA_FLAGS > ../logs/gateway.log 2>&1) &
 ./scripts/wait-for-port.sh 8001 30 "Gateway API" || {
-    echo "✗ Gateway API failed to start. Last log output:"
-    tail -60 logs/gateway.log
-    echo ""
-    echo "Likely configuration errors:"
-    grep -E "Failed to load configuration|Environment variable .* not found|config\.yaml.*not found" logs/gateway.log | tail -5 || true
-    echo ""
-    echo "  Hint: Try running 'make config-upgrade' to update your config.yaml with the latest fields."
+    echo "✗ Gateway API failed to start."
+    tail -20 logs/gateway.log
     cleanup
 }
 echo "✓ Gateway API started on localhost:8001"
@@ -189,11 +182,9 @@ fi
 echo "=========================================="
 echo ""
 echo "  🌐 Application: http://localhost:2026"
-echo "  📡 API Gateway: http://localhost:2026/api/*"
-echo "  🤖 LangGraph:   http://localhost:2026/api/langgraph/*"
+echo "  📡 API: http://localhost:2026/api/*"
 echo ""
 echo "  📋 Logs:"
-echo "     - LangGraph: logs/langgraph.log"
 echo "     - Gateway:   logs/gateway.log"
 echo "     - Frontend:  logs/frontend.log"
 echo "     - Nginx:     logs/nginx.log"
