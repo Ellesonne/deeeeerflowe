@@ -31,7 +31,11 @@ import { ArtifactsProvider } from "@/components/workspace/artifacts";
 import { MessageList } from "@/components/workspace/messages";
 import { ThreadContext } from "@/components/workspace/messages/context";
 import type { Agent } from "@/core/agents";
-import { checkAgentName, getAgent } from "@/core/agents/api";
+import {
+  AgentNameCheckError,
+  checkAgentName,
+  getAgent,
+} from "@/core/agents/api";
 import { useI18n } from "@/core/i18n/hooks";
 import { useThreadStream } from "@/core/threads/hooks";
 import { uuid } from "@/core/utils/uuid";
@@ -41,7 +45,6 @@ import { cn } from "@/lib/utils";
 type Step = "name" | "chat";
 type SetupAgentStatus = "idle" | "requested" | "completed";
 
-const NAME_RE = /^[A-Za-z0-9-]+$/;
 const SAVE_HINT_STORAGE_KEY = "deerflow.agent-create.save-hint-seen";
 const AGENT_READ_RETRY_DELAYS_MS = [200, 500, 1_000, 2_000];
 
@@ -74,6 +77,7 @@ export default function NewAgentPage() {
   const [nameError, setNameError] = useState("");
   const [isCheckingName, setIsCheckingName] = useState(false);
   const [agentName, setAgentName] = useState("");
+  const [agentDisplayName, setAgentDisplayName] = useState("");
   const [agent, setAgent] = useState<Agent | null>(null);
   const [showSaveHint, setShowSaveHint] = useState(false);
   const [setupAgentStatus, setSetupAgentStatus] =
@@ -86,6 +90,8 @@ export default function NewAgentPage() {
     context: {
       mode: "flash",
       is_bootstrap: true,
+      agent_name: step === "chat" ? agentName : undefined,
+      agent_display_name: step === "chat" ? agentDisplayName : undefined,
     },
     onFinish() {
       if (!agent && setupAgentStatus === "requested") {
@@ -119,22 +125,24 @@ export default function NewAgentPage() {
 
   const handleConfirmName = useCallback(async () => {
     const trimmed = nameInput.trim();
+    let normalizedDisplayName = trimmed;
     if (!trimmed) return;
-    if (!NAME_RE.test(trimmed)) {
-      setNameError(t.agents.nameStepInvalidError);
-      return;
-    }
-
     setNameError("");
     setIsCheckingName(true);
     try {
-      const result = await checkAgentName(trimmed);
+      const result = await checkAgentName({ displayName: trimmed });
       if (!result.available) {
         setNameError(t.agents.nameStepAlreadyExistsError);
         return;
       }
+      setAgentName(result.name);
+      setAgentDisplayName(result.display_name);
+      normalizedDisplayName = result.display_name;
     } catch (err) {
-      if (err instanceof TypeError && err.message === "Failed to fetch") {
+      if (
+        err instanceof AgentNameCheckError &&
+        err.reason === "backend_unreachable"
+      ) {
         setNameError(t.agents.nameStepNetworkError);
       } else {
         setNameError(t.agents.nameStepCheckError);
@@ -143,11 +151,12 @@ export default function NewAgentPage() {
     } finally {
       setIsCheckingName(false);
     }
-
-    setAgentName(trimmed);
     setStep("chat");
     await sendMessage(threadId, {
-      text: t.agents.nameStepBootstrapMessage.replace("{name}", trimmed),
+      text: t.agents.nameStepBootstrapMessage.replace(
+        "{name}",
+        normalizedDisplayName,
+      ),
       files: [],
     });
   }, [
@@ -157,7 +166,6 @@ export default function NewAgentPage() {
     t.agents.nameStepNetworkError,
     t.agents.nameStepBootstrapMessage,
     t.agents.nameStepCheckError,
-    t.agents.nameStepInvalidError,
     threadId,
   ]);
 
