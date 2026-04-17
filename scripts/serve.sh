@@ -232,20 +232,23 @@ echo ""
 # ── Cleanup handler ──────────────────────────────────────────────────────────
 
 cleanup() {
+    local exit_code="${1:-0}"
     trap - INT TERM
     echo ""
     stop_all
-    exit 0
+    exit "$exit_code"
 }
 
 trap cleanup INT TERM
 
 # ── Helper: start a service ──────────────────────────────────────────────────
 
-# run_service NAME COMMAND PORT TIMEOUT
-# In daemon mode, wraps with nohup. Waits for port to be ready.
+# run_service NAME COMMAND PORT TIMEOUT [HTTP_URL]
+# In daemon mode, wraps with nohup. Waits for port readiness and optionally
+# validates the service HTTP endpoint before moving on.
 run_service() {
-    local name="$1" cmd="$2" port="$3" timeout="$4"
+    local name="$1" cmd="$2" port="$3" timeout="$4" http_url="${5:-}"
+    local logfile="logs/$(echo "$name" | tr '[:upper:]' '[:lower:]' | tr ' ' '-').log"
 
     echo "Starting $name..."
     if $DAEMON_MODE; then
@@ -255,11 +258,29 @@ run_service() {
     fi
 
     ./scripts/wait-for-port.sh "$port" "$timeout" "$name" || {
-        local logfile="logs/$(echo "$name" | tr '[:upper:]' '[:lower:]' | tr ' ' '-').log"
         echo "✗ $name failed to start."
-        [ -f "$logfile" ] && tail -20 "$logfile"
-        cleanup
+        [ -f "$logfile" ] && tail -60 "$logfile"
+        if [ "$name" = "LangGraph" ] && grep -qE "config_version|outdated|Environment variable .* not found|KeyError|ValidationError|config\\.yaml" "$logfile" 2>/dev/null; then
+            echo ""
+            echo "  Hint: This may be a configuration issue. Try running 'make config-upgrade' to update your config.yaml."
+        elif [ "$name" = "Gateway" ]; then
+            echo ""
+            echo "Likely configuration errors:"
+            grep -E "Failed to load configuration|Environment variable .* not found|config\\.yaml.*not found" "$logfile" | tail -5 || true
+            echo ""
+            echo "  Hint: Try running 'make config-upgrade' to update your config.yaml with the latest fields."
+        fi
+        cleanup 1
     }
+
+    if [ -n "$http_url" ]; then
+        bash ./scripts/wait-for-http.sh "$http_url" "$timeout" "$name" || {
+            echo "✗ $name readiness check failed. Last log output:"
+            [ -f "$logfile" ] && tail -60 "$logfile"
+            cleanup 1
+        }
+    fi
+
     echo "✓ $name started on localhost:$port"
 }
 
@@ -280,7 +301,8 @@ if ! $GATEWAY_MODE; then
     fi
     run_service "LangGraph" \
         "cd backend && NO_COLOR=1 uv run langgraph dev --no-browser $LANGGRAPH_ALLOW_BLOCKING_FLAG --n-jobs-per-worker $LANGGRAPH_JOBS_PER_WORKER --server-log-level $LANGGRAPH_LOG_LEVEL $LANGGRAPH_EXTRA_FLAGS > ../logs/langgraph.log 2>&1" \
-        2024 60
+        2024 60 \
+        "http://127.0.0.1:2024/docs"
 else
     echo "⏩ Skipping LangGraph (Gateway mode — runtime embedded in Gateway)"
 fi
@@ -288,17 +310,20 @@ fi
 # 2. Gateway API
 run_service "Gateway" \
     "cd backend && PYTHONPATH=. uv run uvicorn app.gateway.app:app --host 0.0.0.0 --port 8001 $GATEWAY_EXTRA_FLAGS > ../logs/gateway.log 2>&1" \
-    8001 30
+    8001 30 \
+    "http://127.0.0.1:8001/health"
 
 # 3. Frontend
 run_service "Frontend" \
     "cd frontend && $FRONTEND_CMD > ../logs/frontend.log 2>&1" \
-    3000 120
+    3000 120 \
+    "http://127.0.0.1:3000"
 
 # 4. Nginx
 run_service "Nginx" \
     "nginx -g 'daemon off;' -c '$REPO_ROOT/docker/nginx/nginx.local.conf' -p '$REPO_ROOT' > logs/nginx.log 2>&1" \
-    2026 10
+    2026 10 \
+    "http://127.0.0.1:2026/health"
 
 # ── Ready ────────────────────────────────────────────────────────────────────
 

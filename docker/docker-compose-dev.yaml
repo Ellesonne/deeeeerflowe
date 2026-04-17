@@ -84,8 +84,12 @@ services:
         test -e /proc/net/if_inet6 || sed -i '/^[[:space:]]*listen[[:space:]]\+\[::\]:2026;/d' /etc/nginx/nginx.conf
         exec nginx -g 'daemon off;'
     depends_on:
-      - frontend
-      - gateway
+      frontend:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+      langgraph:
+        condition: service_healthy
     networks:
       - deer-flow-dev
     restart: unless-stopped
@@ -120,6 +124,12 @@ services:
     networks:
       - deer-flow-dev
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:3000 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 10s
 
   # Backend - Gateway API
   gateway:
@@ -179,6 +189,12 @@ services:
     networks:
       - deer-flow-dev
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8001/health >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
 
   # Backend - LangGraph Server
   langgraph:
@@ -236,6 +252,12 @@ services:
     networks:
       - deer-flow-dev
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:2024/docs >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 10s
 
 volumes:
   # Persist .venv across container restarts so dependencies installed during
