@@ -1,9 +1,29 @@
+
+# --- Phase 2 config-refactor test helper ---
+# Memory APIs now take MemoryConfig / AppConfig explicitly. Tests construct a
+# minimal config once and reuse it across call sites.
+from deerflow.config.app_config import AppConfig as _TestAppConfig
+from deerflow.config.memory_config import MemoryConfig as _TestMemoryConfig
+from deerflow.config.sandbox_config import SandboxConfig as _TestSandboxConfig
+
+_TEST_MEMORY_CONFIG = _TestMemoryConfig(enabled=True)
+_TEST_APP_CONFIG = _TestAppConfig(sandbox=_TestSandboxConfig(use="test"), memory=_TEST_MEMORY_CONFIG)
+# -------------------------------------------
+
 """Tests for per-user memory storage isolation."""
 import pytest
 from pathlib import Path
 from unittest.mock import patch
 
 from deerflow.agents.memory.storage import FileMemoryStorage, create_empty_memory
+from deerflow.config.app_config import AppConfig
+from deerflow.config.memory_config import MemoryConfig
+from deerflow.config.sandbox_config import SandboxConfig
+
+
+def _mock_app_config() -> AppConfig:
+    """Build a minimal AppConfig with default (empty) memory storage_path."""
+    return AppConfig(sandbox=SandboxConfig(use="test"), memory=MemoryConfig(storage_path=""))
 
 
 @pytest.fixture
@@ -13,7 +33,9 @@ def base_dir(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def storage() -> FileMemoryStorage:
-    return FileMemoryStorage()
+    return FileMemoryStorage(_TEST_MEMORY_CONFIG)
+
+
 
 
 class TestUserIsolatedStorage:
@@ -41,7 +63,7 @@ class TestUserIsolatedStorage:
 
         paths = Paths(base_dir)
         with patch("deerflow.agents.memory.storage.get_paths", return_value=paths):
-            s = FileMemoryStorage()
+            s = FileMemoryStorage(_TEST_MEMORY_CONFIG)
             memory = create_empty_memory()
             s.save(memory, user_id="alice")
             expected_path = base_dir / "users" / "alice" / "memory.json"
@@ -52,7 +74,7 @@ class TestUserIsolatedStorage:
 
         paths = Paths(base_dir)
         with patch("deerflow.agents.memory.storage.get_paths", return_value=paths):
-            s = FileMemoryStorage()
+            s = FileMemoryStorage(_TEST_MEMORY_CONFIG)
             memory_a = create_empty_memory()
             memory_a["user"]["workContext"]["summary"] = "A"
             s.save(memory_a, user_id="alice")
@@ -66,37 +88,33 @@ class TestUserIsolatedStorage:
 
     def test_no_user_id_uses_legacy_path(self, base_dir: Path):
         from deerflow.config.paths import Paths
-        from deerflow.config.memory_config import MemoryConfig
 
         paths = Paths(base_dir)
         with patch("deerflow.agents.memory.storage.get_paths", return_value=paths):
-            with patch("deerflow.agents.memory.storage.get_memory_config", return_value=MemoryConfig(storage_path="")):
-                s = FileMemoryStorage()
-                memory = create_empty_memory()
-                s.save(memory, user_id=None)
-                expected_path = base_dir / "memory.json"
-                assert expected_path.exists()
+            s = FileMemoryStorage(_TEST_MEMORY_CONFIG)
+            memory = create_empty_memory()
+            s.save(memory, user_id=None)
+            expected_path = base_dir / "memory.json"
+            assert expected_path.exists()
 
     def test_user_and_legacy_do_not_interfere(self, base_dir: Path):
         """user_id=None (legacy) and user_id='alice' must use different files and caches."""
         from deerflow.config.paths import Paths
-        from deerflow.config.memory_config import MemoryConfig
 
         paths = Paths(base_dir)
         with patch("deerflow.agents.memory.storage.get_paths", return_value=paths):
-            with patch("deerflow.agents.memory.storage.get_memory_config", return_value=MemoryConfig(storage_path="")):
-                s = FileMemoryStorage()
+            s = FileMemoryStorage(_TEST_MEMORY_CONFIG)
 
-                legacy_mem = create_empty_memory()
-                legacy_mem["user"]["workContext"]["summary"] = "legacy"
-                s.save(legacy_mem, user_id=None)
+            legacy_mem = create_empty_memory()
+            legacy_mem["user"]["workContext"]["summary"] = "legacy"
+            s.save(legacy_mem, user_id=None)
 
-                user_mem = create_empty_memory()
-                user_mem["user"]["workContext"]["summary"] = "alice"
-                s.save(user_mem, user_id="alice")
+            user_mem = create_empty_memory()
+            user_mem["user"]["workContext"]["summary"] = "alice"
+            s.save(user_mem, user_id="alice")
 
-                assert s.load(user_id=None)["user"]["workContext"]["summary"] == "legacy"
-                assert s.load(user_id="alice")["user"]["workContext"]["summary"] == "alice"
+            assert s.load(user_id=None)["user"]["workContext"]["summary"] == "legacy"
+            assert s.load(user_id="alice")["user"]["workContext"]["summary"] == "alice"
 
     def test_user_agent_memory_file_location(self, base_dir: Path):
         """Per-user per-agent memory uses the user_agent_memory_file path."""
@@ -104,7 +122,7 @@ class TestUserIsolatedStorage:
 
         paths = Paths(base_dir)
         with patch("deerflow.agents.memory.storage.get_paths", return_value=paths):
-            s = FileMemoryStorage()
+            s = FileMemoryStorage(_TEST_MEMORY_CONFIG)
             memory = create_empty_memory()
             memory["user"]["workContext"]["summary"] = "agent scoped"
             s.save(memory, "test-agent", user_id="alice")
@@ -117,7 +135,7 @@ class TestUserIsolatedStorage:
 
         paths = Paths(base_dir)
         with patch("deerflow.agents.memory.storage.get_paths", return_value=paths):
-            s = FileMemoryStorage()
+            s = FileMemoryStorage(_TEST_MEMORY_CONFIG)
             memory = create_empty_memory()
             s.save(memory, user_id="alice")
             # After save, cache should have tuple key
@@ -129,7 +147,7 @@ class TestUserIsolatedStorage:
 
         paths = Paths(base_dir)
         with patch("deerflow.agents.memory.storage.get_paths", return_value=paths):
-            s = FileMemoryStorage()
+            s = FileMemoryStorage(_TEST_MEMORY_CONFIG)
             memory = create_empty_memory()
             memory["user"]["workContext"]["summary"] = "initial"
             s.save(memory, user_id="alice")

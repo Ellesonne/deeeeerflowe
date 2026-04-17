@@ -21,26 +21,26 @@ def _make_config(*, allow_host_bash: bool, sandbox_use: str = "deerflow.sandbox.
 
 
 def test_get_available_tools_hides_bash_for_default_local_sandbox(monkeypatch):
-    monkeypatch.setattr("deerflow.tools.tools.get_app_config", lambda: _make_config(allow_host_bash=False))
+    app_config = _make_config(allow_host_bash=False)
     monkeypatch.setattr(
         "deerflow.tools.tools.resolve_variable",
         lambda use, _: SimpleNamespace(name="bash" if "bash" in use else "ls"),
     )
 
-    names = [tool.name for tool in get_available_tools(include_mcp=False, subagent_enabled=False)]
+    names = [tool.name for tool in get_available_tools(include_mcp=False, subagent_enabled=False, app_config=app_config)]
 
     assert "bash" not in names
     assert "ls" in names
 
 
 def test_get_available_tools_keeps_bash_when_explicitly_enabled(monkeypatch):
-    monkeypatch.setattr("deerflow.tools.tools.get_app_config", lambda: _make_config(allow_host_bash=True))
+    app_config = _make_config(allow_host_bash=True)
     monkeypatch.setattr(
         "deerflow.tools.tools.resolve_variable",
         lambda use, _: SimpleNamespace(name="bash" if "bash" in use else "ls"),
     )
 
-    names = [tool.name for tool in get_available_tools(include_mcp=False, subagent_enabled=False)]
+    names = [tool.name for tool in get_available_tools(include_mcp=False, subagent_enabled=False, app_config=app_config)]
 
     assert "bash" in names
     assert "ls" in names
@@ -51,13 +51,12 @@ def test_get_available_tools_hides_renamed_host_bash_alias(monkeypatch):
         allow_host_bash=False,
         extra_tools=[SimpleNamespace(name="shell", group="bash", use="deerflow.sandbox.tools:bash_tool")],
     )
-    monkeypatch.setattr("deerflow.tools.tools.get_app_config", lambda: config)
     monkeypatch.setattr(
         "deerflow.tools.tools.resolve_variable",
         lambda use, _: SimpleNamespace(name="bash" if "bash_tool" in use else "ls"),
     )
 
-    names = [tool.name for tool in get_available_tools(include_mcp=False, subagent_enabled=False)]
+    names = [tool.name for tool in get_available_tools(include_mcp=False, subagent_enabled=False, app_config=config)]
 
     assert "bash" not in names
     assert "shell" not in names
@@ -69,13 +68,12 @@ def test_get_available_tools_keeps_bash_for_aio_sandbox(monkeypatch):
         allow_host_bash=False,
         sandbox_use="deerflow.community.aio_sandbox:AioSandboxProvider",
     )
-    monkeypatch.setattr("deerflow.tools.tools.get_app_config", lambda: config)
     monkeypatch.setattr(
         "deerflow.tools.tools.resolve_variable",
         lambda use, _: SimpleNamespace(name="bash" if "bash_tool" in use else "ls"),
     )
 
-    names = [tool.name for tool in get_available_tools(include_mcp=False, subagent_enabled=False)]
+    names = [tool.name for tool in get_available_tools(include_mcp=False, subagent_enabled=False, app_config=config)]
 
     assert "bash" in names
     assert "ls" in names
