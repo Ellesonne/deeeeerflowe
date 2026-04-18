@@ -55,6 +55,7 @@ def create_chat_model(name: str | None = None, thinking_enabled: bool = False, *
             "description",
             "supports_thinking",
             "supports_reasoning_effort",
+            "supports_stream_usage",
             "when_thinking_enabled",
             "when_thinking_disabled",
             "thinking",
@@ -96,6 +97,10 @@ def create_chat_model(name: str | None = None, thinking_enabled: bool = False, *
     if not model_config.supports_reasoning_effort:
         kwargs.pop("reasoning_effort", None)
         model_settings_from_config.pop("reasoning_effort", None)
+
+    if model_config.supports_stream_usage:
+        if "stream_usage" not in model_settings_from_config and "stream_usage" not in kwargs:
+            model_settings_from_config["stream_usage"] = True
 
     # For Codex Responses API models: map thinking mode to reasoning_effort
     from deerflow.models.openai_codex_provider import CodexChatModel
