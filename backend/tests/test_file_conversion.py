@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import zipfile
+from pathlib import Path
 from types import ModuleType
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from deerflow.utils.file_conversion import (
     _ASYNC_THRESHOLD_BYTES,
@@ -14,7 +16,9 @@ from deerflow.utils.file_conversion import (
     _do_convert,
     _pymupdf_output_too_sparse,
     convert_file_to_markdown,
+    extract_docx_images,
     extract_outline,
+    rewrite_docx_markdown_image_links,
 )
 
 
@@ -33,6 +37,12 @@ def _run(coro):
         return loop.run_until_complete(coro)
     finally:
         loop.close()
+
+
+def _write_docx(path: Path, members: dict[str, bytes]) -> None:
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, content in members.items():
+            archive.writestr(name, content)
 
 
 # ---------------------------------------------------------------------------
@@ -297,6 +307,127 @@ class TestConvertFileToMarkdown:
 
         assert md_path is not None
         assert md_path.read_text(encoding="utf-8") == chinese_content
+
+
+def test_extract_docx_images_returns_stably_named_supported_images(tmp_path):
+    docx_path = tmp_path / "report.docx"
+    _write_docx(
+        docx_path,
+        {
+            "word/media/image2.jpeg": b"jpeg",
+            "word/media/image1.png": b"png",
+            "word/media/ignored.bin": b"bin",
+        },
+    )
+
+    extracted = _run(extract_docx_images(docx_path))
+
+    assert [path.name for path in extracted] == [
+        "report__image1.png",
+        "report__image2.jpeg",
+    ]
+    assert extracted[0].read_bytes() == b"png"
+    assert extracted[1].read_bytes() == b"jpeg"
+
+
+def test_extract_docx_images_uses_natural_sort_for_double_digit_media_names(tmp_path):
+    docx_path = tmp_path / "report.docx"
+    _write_docx(
+        docx_path,
+        {
+            "word/media/image10.png": b"ten",
+            "word/media/image2.png": b"two",
+            "word/media/image1.png": b"one",
+        },
+    )
+
+    extracted = _run(extract_docx_images(docx_path))
+
+    assert [path.name for path in extracted] == [
+        "report__image1.png",
+        "report__image2.png",
+        "report__image3.png",
+    ]
+    assert [path.read_bytes() for path in extracted] == [b"one", b"two", b"ten"]
+
+
+def test_extract_docx_images_offloads_archive_work_to_thread(tmp_path):
+    docx_path = tmp_path / "report.docx"
+    _write_docx(
+        docx_path,
+        {
+            "word/media/image1.png": b"png",
+        },
+    )
+
+    async def fake_to_thread(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    with patch(
+        "deerflow.utils.file_conversion.asyncio.to_thread",
+        new=AsyncMock(side_effect=fake_to_thread),
+    ) as to_thread:
+        extracted = _run(extract_docx_images(docx_path))
+
+    to_thread.assert_awaited_once()
+    assert [path.name for path in extracted] == ["report__image1.png"]
+
+
+def test_extract_docx_images_returns_empty_for_non_docx_files(tmp_path):
+    text_path = tmp_path / "notes.txt"
+    text_path.write_text("hello", encoding="utf-8")
+
+    extracted = _run(extract_docx_images(text_path))
+
+    assert extracted == []
+
+
+def test_extract_docx_images_returns_empty_for_invalid_docx(tmp_path):
+    docx_path = tmp_path / "broken.docx"
+    docx_path.write_bytes(b"not-a-zip")
+
+    extracted = _run(extract_docx_images(docx_path))
+
+    assert extracted == []
+
+
+def test_rewrite_docx_markdown_image_links_rewrites_matching_data_images(tmp_path):
+    md_path = tmp_path / "report.md"
+    md_path.write_text(
+        "before\n![chart](data:image/png;base64,AAA)\nmiddle\n![photo](data:image/jpeg;base64,BBB)\nafter\n",
+        encoding="utf-8",
+    )
+    extracted_image_paths = [tmp_path / "report__image1.png", tmp_path / "report__image2.jpeg"]
+
+    rewritten = rewrite_docx_markdown_image_links(md_path, extracted_image_paths)
+
+    assert rewritten is True
+    assert md_path.read_text(encoding="utf-8") == ("before\n![chart](./report__image1.png)\nmiddle\n![photo](./report__image2.jpeg)\nafter\n")
+
+
+def test_rewrite_docx_markdown_image_links_rewrites_supported_prefix_when_counts_mismatch(tmp_path):
+    md_path = tmp_path / "report.md"
+    md_path.write_text(
+        "![wmf](data:image/x-wmf;base64,AAA)\n![chart](data:image/png;base64,BBB)\n![photo](data:image/jpeg;base64,CCC)\ntail\n",
+        encoding="utf-8",
+    )
+    extracted_image_paths = [tmp_path / "report__image1.png", tmp_path / "report__image2.jpeg"]
+
+    rewritten = rewrite_docx_markdown_image_links(md_path, extracted_image_paths)
+
+    assert rewritten is True
+    assert md_path.read_text(encoding="utf-8") == ("![wmf](data:image/x-wmf;base64,AAA)\n![chart](./report__image1.png)\n![photo](./report__image2.jpeg)\ntail\n")
+
+
+def test_rewrite_docx_markdown_image_links_keeps_content_when_no_data_images_found(tmp_path):
+    md_path = tmp_path / "report.md"
+    original = "![chart](./report__image1.png)\nplain text\n"
+    md_path.write_text(original, encoding="utf-8")
+
+    rewritten = rewrite_docx_markdown_image_links(md_path, [tmp_path / "report__image1.png"])
+
+    assert rewritten is False
+    assert md_path.read_text(encoding="utf-8") == original
 
 
 # ---------------------------------------------------------------------------
