@@ -2,6 +2,11 @@ import logging
 
 from langchain.chat_models import BaseChatModel
 
+try:
+    from langchain_openai import ChatOpenAI
+except ImportError:  # pragma: no cover - optional dependency guard
+    ChatOpenAI = None
+
 from deerflow.config import get_app_config
 from deerflow.reflection import resolve_class
 from deerflow.tracing import build_tracing_callbacks
@@ -113,7 +118,14 @@ def create_chat_model(name: str | None = None, thinking_enabled: bool = False, *
         elif "reasoning_effort" not in model_settings_from_config:
             model_settings_from_config["reasoning_effort"] = "medium"
 
-    model_instance = model_class(**{**model_settings_from_config, **kwargs})
+    effective_settings = {**model_settings_from_config, **kwargs}
+
+    # OpenAI-compatible streaming models only emit usage metadata when stream_usage is enabled.
+    # Respect explicit values from config or caller kwargs; only fill the default when both omit it.
+    if ChatOpenAI is not None and issubclass(model_class, ChatOpenAI) and "stream_usage" not in effective_settings:
+        effective_settings["stream_usage"] = True
+
+    model_instance = model_class(**effective_settings)
 
     callbacks = build_tracing_callbacks()
     if callbacks:
